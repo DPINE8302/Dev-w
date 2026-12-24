@@ -1,0 +1,49 @@
+name: Import exact legacy portfolio snapshots
+on:
+  push:
+    branches: [portfolio/version-library]
+permissions:
+  contents: write
+jobs:
+  snapshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: portfolio/version-library
+          fetch-depth: 1
+      - name: Copy and verify pinned portfolio releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p versions
+          printf 'Edition\tSource repository\tCommit\tFiles\n' > versions/provenance.tsv
+          while read -r version repo sha; do
+            git fetch --no-tags --depth=1 "https://github.com/DPINE8302/${repo}.git" "$sha"
+            test "$(git rev-parse FETCH_HEAD)" = "$sha"
+            mkdir "versions/$version"
+            git archive --format=tar "$sha" | tar -xf - -C "versions/$version"
+            git ls-tree -r "$sha" | while read -r mode type object path; do
+              test "$type" = blob
+              test "$(git hash-object "versions/$version/$path")" = "$object"
+            done
+            count="$(git ls-tree -r --name-only "$sha" | wc -l)"
+            test "$count" -eq "$(find "versions/$version" -type f | wc -l)"
+            printf '%s\t%s\t%s\t%s\n' "$version" "$repo" "$sha" "$count" >> versions/provenance.tsv
+          done <<'SOURCES'
+          v1 Dev-w 74dc547a4e3510243d0623ae5cd7207d449841b8
+          v2 Devw-2.0 c574af581d61363dcf8f3120d022d068f8d72eb4
+          v2-1 Devw-2.0 b724991276dd30cbb23c0261cfb2ecea23d94325
+          v2-1-1 Devw-2.0 34a2430a27829339b41862c58d553d6fcb9dd2b2
+          v2-1-2 Devw-2.0 bd777ffa7c93bbd94568f3d630dcb82eb96b8dd1
+          v2-5 Devw-2.5 07ad48511264c77e72ec15f58aafde97a09412a9
+          v3 Devw-3.0 8f3d1e457b3d0fc5d51d22e0cea73a0d0204384e
+          drafts draft-port 4a30893d866ac9f5b14698c5c51c612764af14fc
+          SOURCES
+          touch .nojekyll
+          git add versions .nojekyll
+          git rm .github/workflows/import-versions.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Preserve eight pinned portfolio editions byte for byte"
+          git push origin HEAD:portfolio/version-library
