@@ -1,0 +1,88 @@
+name: Verify preserved portfolio version switcher
+on:
+  push:
+    branches: [portfolio/version-library]
+permissions:
+  contents: write
+jobs:
+  browser-qa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: portfolio/version-library
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Render and exercise all eight editions on desktop and phone
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/portfolio-qa" --no-save playwright@1.56.1
+          export QA_MODULE="$RUNNER_TEMP/portfolio-qa/node_modules/playwright"
+          export BROWSER_BIN="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "$BROWSER_BIN" ]]; then "$RUNNER_TEMP/portfolio-qa/node_modules/.bin/playwright" install chromium --with-deps; fi
+          python3 -m http.server 8764 --bind 127.0.0.1 >"$RUNNER_TEMP/portfolio-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          node <<'TEST'
+          const assert = require('node:assert/strict');
+          const { chromium } = require(process.env.QA_MODULE);
+          (async () => {
+            const base = 'http://127.0.0.1:8764';
+            const editions = ['v1','v2','v2-1','v2-1-1','v2-1-2','v2-5','v3','drafts'];
+            const browser = await chromium.launch({headless:true,executablePath:process.env.BROWSER_BIN || undefined,args:['--no-sandbox']});
+            for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
+              const context = await browser.newContext({viewport});
+              await context.route('**/*', route=>route.request().url().startsWith(base) ? route.continue() : route.abort());
+              const page = await context.newPage();
+              const errors = [], missing = [];
+              page.on('pageerror', e=>errors.push(e.message));
+              page.on('response', r=>{if(r.status()>=400 && r.url().startsWith(base) && !r.url().includes('favicon.ico')) missing.push(r.url())});
+              await page.goto(base, {waitUntil:'domcontentloaded'});
+              assert.equal(await page.locator('#edition option').count(),editions.length);
+              const tested = [];
+              for (const edition of editions) {
+                await page.locator('#edition').selectOption(edition);
+                await page.waitForFunction(v=>document.getElementById('portfolio').contentWindow.location.pathname.startsWith('/versions/'+v+'/'),edition);
+                const frame = page.frameLocator('#portfolio');
+                await frame.locator('body').waitFor({state:'visible'});
+                const title = await frame.locator('title').textContent();
+                assert.ok(title && title.trim(),edition);
+                if (['v2','v2-1','v2-1-1','v2-1-2','v2-5'].includes(edition)) {
+                  const entrance=frame.locator('a[href$="main.html"],button[onclick*="main.html"]').first();
+                  await entrance.click();
+                  await page.waitForFunction(v=>document.getElementById('portfolio').contentWindow.location.pathname.endsWith('/versions/'+v+'/main.html'),edition);
+                  await frame.locator('body').waitFor({state:'visible'});
+                  assert.ok((await frame.locator('body').innerText()).length>100,edition);
+                } else if (edition==='drafts') {
+                  assert.equal(await frame.locator('a[href^="code"]').count(),6);
+                  await frame.locator('a[href="code6.html"]').click();
+                  await page.waitForFunction(()=>document.getElementById('portfolio').contentWindow.location.pathname.endsWith('/versions/drafts/code6.html'));
+                } else {
+                  assert.ok((await frame.locator('body').innerText()).length>100,edition);
+                }
+                tested.push({edition,title});
+              }
+              await page.reload({waitUntil:'domcontentloaded'});
+              assert.equal(await page.locator('#edition').inputValue(),'drafts');
+              await page.locator('#edition').selectOption('v1');
+              await page.waitForFunction(()=>document.getElementById('portfolio').contentWindow.location.pathname.endsWith('/versions/v1/'));
+              const box=await page.locator('#edition').boundingBox();
+              assert.ok(box.x>=0 && box.x+box.width<=viewport.width);
+              const bounds=await page.locator('#portfolio').boundingBox();
+              assert.ok(bounds.height>100 && bounds.width<=viewport.width);
+              console.log(JSON.stringify({viewport,tested,localMissing:missing,legacyScriptErrorsWithThirdPartyBlocked:errors,selectorFits:true}));
+              await context.close();
+            }
+            await browser.close();
+          })().catch(error=>{console.error(error);process.exit(1)});
+          TEST
+      - name: Remove one-time QA workflow after passing
+        shell: bash
+        run: |
+          git rm .github/workflows/verify-versions.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Complete cross-viewport portfolio edition verification"
+          git push origin HEAD:portfolio/version-library
