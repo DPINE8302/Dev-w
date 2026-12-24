@@ -57,8 +57,12 @@ jobs:
                   assert.ok((await frame.locator('body').innerText()).length>100,edition);
                 } else if (edition==='drafts') {
                   assert.equal(await frame.locator('a[href^="code"]').count(),6);
+                  const popupPromise=page.waitForEvent('popup');
                   await frame.locator('a[href="code6.html"]').click();
-                  await page.waitForFunction(()=>document.getElementById('portfolio').contentWindow.location.pathname.endsWith('/versions/drafts/code6.html'));
+                  const popup=await popupPromise;
+                  await popup.waitForURL('**/versions/drafts/code6.html');
+                  assert.ok((await popup.locator('body').innerText()).length>100);
+                  await popup.close();
                 } else {
                   assert.ok((await frame.locator('body').innerText()).length>100,edition);
                 }
